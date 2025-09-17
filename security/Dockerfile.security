@@ -1,0 +1,61 @@
+# Security-hardened base image for DevOps Automation Platform
+FROM node:18-alpine AS security-base
+
+# Create non-root user
+RUN addgroup -g 1001 -S nodejs && \
+    adduser -S nextjs -u 1001
+
+# Install security updates
+RUN apk update && apk upgrade && \
+    apk add --no-cache \
+    dumb-init \
+    curl \
+    ca-certificates && \
+    rm -rf /var/cache/apk/*
+
+# Set security headers
+ENV NODE_ENV=production
+ENV NEXT_TELEMETRY_DISABLED=1
+
+# Security configurations
+RUN echo "nodejs:x:1001:1001:nodejs:/home/nodejs:/bin/sh" >> /etc/passwd && \
+    echo "nodejs:x:1001:" >> /etc/group
+
+# Create app directory with proper permissions
+WORKDIR /app
+RUN chown -R nodejs:nodejs /app
+
+# Copy package files
+COPY --chown=nodejs:nodejs package*.json ./
+
+# Install dependencies with security audit
+RUN npm ci --only=production && \
+    npm audit fix && \
+    npm cache clean --force
+
+# Copy application code
+COPY --chown=nodejs:nodejs . .
+
+# Remove unnecessary files
+RUN rm -rf .git .gitignore README.md docs/ tests/
+
+# Set file permissions
+RUN find /app -type f -exec chmod 644 {} \; && \
+    find /app -type d -exec chmod 755 {} \; && \
+    chmod +x /app/scripts/*.sh
+
+# Switch to non-root user
+USER nodejs
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+  CMD curl -f http://localhost:3000/health || exit 1
+
+# Use dumb-init to handle signals properly
+ENTRYPOINT ["dumb-init", "--"]
+CMD ["npm", "start"]
+
+# Security labels
+LABEL security.scan="enabled" \
+      security.policy="strict" \
+      maintainer="devops-team@company.com"

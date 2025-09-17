@@ -1,0 +1,221 @@
+{
+  "name": "Intelligent Log Analysis",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      },
+      "id": "log-analysis-schedule",
+      "name": "Every 15 Minutes",
+      "type": "n8n-nodes-base.cron",
+      "typeVersion": 1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "url": "http://open-interpreter:8001/api/execute",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"code\": \"import os\\nimport re\\nfrom datetime import datetime, timedelta\\nimport json\\n\\n# Read recent log files\\nlog_dir = '/app/logs'\\ncurrent_time = datetime.now()\\nfifteen_minutes_ago = current_time - timedelta(minutes=15)\\n\\nerrors = []\\nwarnings = []\\nanomalies = []\\n\\n# Analyze application logs\\nfor filename in os.listdir(log_dir):\\n    if filename.endswith('.log'):\\n        filepath = os.path.join(log_dir, filename)\\n        try:\\n            with open(filepath, 'r') as f:\\n                lines = f.readlines()\\n                \\n            for line in lines:\\n                # Extract timestamp and check if within last 15 minutes\\n                timestamp_match = re.search(r'(\\\\d{4}-\\\\d{2}-\\\\d{2} \\\\d{2}:\\\\d{2}:\\\\d{2})', line)\\n                if timestamp_match:\\n                    try:\\n                        log_time = datetime.strptime(timestamp_match.group(1), '%Y-%m-%d %H:%M:%S')\\n                        if log_time >= fifteen_minutes_ago:\\n                            # Check for errors\\n                            if 'ERROR' in line.upper() or 'EXCEPTION' in line.upper():\\n                                errors.append({\\n                                    'file': filename,\\n                                    'timestamp': timestamp_match.group(1),\\n                                    'message': line.strip()\\n                                })\\n                            # Check for warnings\\n                            elif 'WARNING' in line.upper() or 'WARN' in line.upper():\\n                                warnings.append({\\n                                    'file': filename,\\n                                    'timestamp': timestamp_match.group(1),\\n                                    'message': line.strip()\\n                                })\\n                            # Check for anomalies (high response times, failed requests, etc.)\\n                            elif re.search(r'response_time.*[5-9]\\\\d{3,}', line) or 'timeout' in line.lower():\\n                                anomalies.append({\\n                                    'file': filename,\\n                                    'timestamp': timestamp_match.group(1),\\n                                    'message': line.strip(),\\n                                    'type': 'performance'\\n                                })\\n                    except ValueError:\\n                        continue\\n        except Exception as e:\\n            print(f'Error reading {filename}: {str(e)}')\\n\\n# Generate summary\\nsummary = {\\n    'analysis_time': current_time.isoformat(),\\n    'period': '15 minutes',\\n    'errors': errors,\\n    'warnings': warnings,\\n    'anomalies': anomalies,\\n    'total_issues': len(errors) + len(warnings) + len(anomalies)\\n}\\n\\nprint(json.dumps(summary, indent=2))\",\n  \"language\": \"python\",\n  \"timeout\": 300\n}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "id": "analyze-logs",
+      "name": "Analyze Recent Logs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [460, 300],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "system-api-auth",
+          "name": "System API Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "has-issues",
+              "leftValue": "={{ JSON.parse($json.output).total_issues }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "check-for-issues",
+      "name": "Check for Issues",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "url": "http://open-interpreter:8001/api/execute",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"code\": \"import json\\nfrom collections import Counter\\n\\n# Parse the log analysis results\\nanalysis = json.loads('''{{ JSON.stringify(JSON.parse($('Analyze Recent Logs').item.json.output)) }}''')\\n\\n# Generate intelligent insights\\nerrors = analysis.get('errors', [])\\nwarnings = analysis.get('warnings', [])\\nanomalies = analysis.get('anomalies', [])\\n\\n# Categorize errors\\nerror_patterns = Counter()\\nfor error in errors:\\n    message = error['message'].lower()\\n    if 'database' in message or 'connection' in message:\\n        error_patterns['database_issues'] += 1\\n    elif 'timeout' in message:\\n        error_patterns['timeout_issues'] += 1\\n    elif 'memory' in message or 'oom' in message:\\n        error_patterns['memory_issues'] += 1\\n    elif 'permission' in message or 'unauthorized' in message:\\n        error_patterns['permission_issues'] += 1\\n    else:\\n        error_patterns['other_errors'] += 1\\n\\n# Generate recommendations\\nrecommendations = []\\n\\nif error_patterns['database_issues'] > 3:\\n    recommendations.append('Consider checking database connection pool settings and query performance')\\n\\nif error_patterns['timeout_issues'] > 2:\\n    recommendations.append('Review timeout configurations and consider scaling resources')\\n\\nif error_patterns['memory_issues'] > 1:\\n    recommendations.append('Monitor memory usage and consider increasing instance memory or optimizing code')\\n\\nif len(anomalies) > 5:\\n    recommendations.append('High number of performance anomalies detected - investigate system load')\\n\\n# Generate summary report\\nreport = {\\n    'summary': {\\n        'total_errors': len(errors),\\n        'total_warnings': len(warnings),\\n        'total_anomalies': len(anomalies),\\n        'severity': 'high' if len(errors) > 5 else 'medium' if len(errors) > 0 else 'low'\\n    },\\n    'error_patterns': dict(error_patterns),\\n    'recommendations': recommendations,\\n    'recent_errors': errors[:5],  # Show only first 5 errors\\n    'analysis_timestamp': analysis['analysis_time']\\n}\\n\\nprint(json.dumps(report, indent=2))\",\n  \"language\": \"python\",\n  \"timeout\": 180\n}",
+        "options": {}
+      },
+      "id": "generate-insights",
+      "name": "Generate AI Insights",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [900, 200]
+    },
+    {
+      "parameters": {
+        "url": "http://monitoring:3000/api/log-analysis",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.parse($('Generate AI Insights').item.json.output) }}",
+        "options": {}
+      },
+      "id": "store-analysis",
+      "name": "Store Analysis Results",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "high-severity",
+              "leftValue": "={{ JSON.parse($('Generate AI Insights').item.json.output).summary.severity }}",
+              "rightValue": "high",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "check-severity",
+      "name": "Check Severity",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"text\": \"🚨 High severity issues detected in system logs\",\n  \"blocks\": [\n    {\n      \"type\": \"section\",\n      \"text\": {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*Log Analysis Alert*\\n\\n• Errors: {{ JSON.parse($('Generate AI Insights').item.json.output).summary.total_errors }}\\n• Warnings: {{ JSON.parse($('Generate AI Insights').item.json.output).summary.total_warnings }}\\n• Anomalies: {{ JSON.parse($('Generate AI Insights').item.json.output).summary.total_anomalies }}\\n• Severity: {{ JSON.parse($('Generate AI Insights').item.json.output).summary.severity }}\"\n      }\n    },\n    {\n      \"type\": \"section\",\n      \"text\": {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*Recommendations:*\\n{{ JSON.parse($('Generate AI Insights').item.json.output).recommendations.map(r => '• ' + r).join('\\\\n') }}\"\n      }\n    },\n    {\n      \"type\": \"actions\",\n      \"elements\": [\n        {\n          \"type\": \"button\",\n          \"text\": {\n            \"type\": \"plain_text\",\n            \"text\": \"View Logs\"\n          },\n          \"url\": \"http://monitoring:3000/logs\"\n        }\n      ]\n    }\n  ]\n}",
+        "options": {}
+      },
+      "id": "critical-alert",
+      "name": "Critical Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1340, 200]
+    }
+  ],
+  "connections": {
+    "Every 15 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Analyze Recent Logs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze Recent Logs": {
+      "main": [
+        [
+          {
+            "node": "Check for Issues",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check for Issues": {
+      "main": [
+        [
+          {
+            "node": "Generate AI Insights",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Store Analysis Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate AI Insights": {
+      "main": [
+        [
+          {
+            "node": "Check Severity",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Severity": {
+      "main": [
+        [
+          {
+            "node": "Critical Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "id": "log-analysis",
+  "tags": [
+    {
+      "createdAt": "2024-01-01T00:00:00.000Z",
+      "updatedAt": "2024-01-01T00:00:00.000Z",
+      "id": "monitoring",
+      "name": "monitoring"
+    }
+  ]
+}

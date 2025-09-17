@@ -1,0 +1,263 @@
+{
+  "name": "Automated Deployment Pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "deploy",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Deployment Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "webhookId": "deployment-webhook"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "valid-branch",
+              "leftValue": "={{ $json.body.ref }}",
+              "rightValue": "refs/heads/main",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "check-branch",
+      "name": "Check Branch",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"text\": \"🚀 Deployment started\",\n  \"blocks\": [\n    {\n      \"type\": \"section\",\n      \"text\": {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*Deployment Started*\\n\\n• Repository: {{ $('Deployment Webhook').item.json.body.repository.name }}\\n• Branch: {{ $('Deployment Webhook').item.json.body.ref }}\\n• Commit: {{ $('Deployment Webhook').item.json.body.head_commit.id.slice(0, 7) }}\\n• Author: {{ $('Deployment Webhook').item.json.body.head_commit.author.name }}\"\n      }\n    }\n  ]\n}",
+        "options": {}
+      },
+      "id": "deployment-start-notification",
+      "name": "Deployment Start Notification",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [680, 200]
+    },
+    {
+      "parameters": {
+        "url": "http://open-interpreter:8001/api/execute",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"code\": \"import subprocess\\nimport os\\n\\n# Pull latest code\\nresult = subprocess.run(['git', 'pull', 'origin', 'main'], capture_output=True, text=True, cwd='/opt/automation-platform')\\nprint(f'Git pull result: {result.stdout}')\\n\\n# Build new Docker images\\nbuild_result = subprocess.run(['docker-compose', 'build'], capture_output=True, text=True, cwd='/opt/automation-platform')\\nprint(f'Docker build result: {build_result.stdout}')\\n\\n# Return status\\nif result.returncode == 0 and build_result.returncode == 0:\\n    print('Build completed successfully')\\nelse:\\n    print('Build failed')\\n    exit(1)\",\n  \"language\": \"python\",\n  \"timeout\": 600\n}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "id": "build-application",
+      "name": "Build Application",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [680, 300],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "system-api-auth",
+          "name": "System API Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "build-success",
+              "leftValue": "={{ $json.success }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equal"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "check-build-status",
+      "name": "Check Build Status",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "url": "http://open-interpreter:8001/api/execute",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"code\": \"import subprocess\\nimport time\\n\\n# Rolling update - update one service at a time\\nservices = ['monitoring', 'open-interpreter', 'n8n']\\n\\nfor service in services:\\n    print(f'Updating {service}...')\\n    \\n    # Stop the service\\n    stop_result = subprocess.run(['docker-compose', 'stop', service], capture_output=True, text=True, cwd='/opt/automation-platform')\\n    print(f'Stop {service}: {stop_result.stdout}')\\n    \\n    # Start the service with new image\\n    start_result = subprocess.run(['docker-compose', 'up', '-d', service], capture_output=True, text=True, cwd='/opt/automation-platform')\\n    print(f'Start {service}: {start_result.stdout}')\\n    \\n    # Wait for service to be healthy\\n    time.sleep(30)\\n    \\n    # Health check\\n    health_result = subprocess.run(['docker-compose', 'ps', service], capture_output=True, text=True, cwd='/opt/automation-platform')\\n    print(f'Health check {service}: {health_result.stdout}')\\n\\nprint('Rolling update completed')\",\n  \"language\": \"python\",\n  \"timeout\": 900\n}",
+        "options": {}
+      },
+      "id": "rolling-update",
+      "name": "Rolling Update",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1120, 200]
+    },
+    {
+      "parameters": {
+        "url": "http://open-interpreter:8001/api/execute",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"code\": \"import requests\\nimport time\\n\\n# Health check endpoints\\nendpoints = [\\n    'http://monitoring:3000/health',\\n    'http://open-interpreter:8001/health',\\n    'http://n8n:5678/healthz'\\n]\\n\\nall_healthy = True\\n\\nfor endpoint in endpoints:\\n    try:\\n        response = requests.get(endpoint, timeout=10)\\n        if response.status_code == 200:\\n            print(f'{endpoint}: Healthy')\\n        else:\\n            print(f'{endpoint}: Unhealthy (status: {response.status_code})')\\n            all_healthy = False\\n    except Exception as e:\\n        print(f'{endpoint}: Error - {str(e)}')\\n        all_healthy = False\\n\\nif all_healthy:\\n    print('All services are healthy')\\nelse:\\n    print('Some services are unhealthy')\\n    exit(1)\",\n  \"language\": \"python\",\n  \"timeout\": 300\n}",
+        "options": {}
+      },
+      "id": "health-check",
+      "name": "Post-Deployment Health Check",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1340, 200]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"text\": \"✅ Deployment completed successfully\",\n  \"blocks\": [\n    {\n      \"type\": \"section\",\n      \"text\": {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*Deployment Completed*\\n\\n• Repository: {{ $('Deployment Webhook').item.json.body.repository.name }}\\n• Commit: {{ $('Deployment Webhook').item.json.body.head_commit.id.slice(0, 7) }}\\n• Status: Success\\n• Time: {{ $now.format('YYYY-MM-DD HH:mm:ss') }}\"\n      }\n    },\n    {\n      \"type\": \"actions\",\n      \"elements\": [\n        {\n          \"type\": \"button\",\n          \"text\": {\n            \"type\": \"plain_text\",\n            \"text\": \"View Application\"\n          },\n          \"url\": \"http://monitoring:3000\"\n        }\n      ]\n    }\n  ]\n}",
+        "options": {}
+      },
+      "id": "success-notification",
+      "name": "Success Notification",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1560, 200]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"text\": \"❌ Deployment failed\",\n  \"blocks\": [\n    {\n      \"type\": \"section\",\n      \"text\": {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*Deployment Failed*\\n\\n• Repository: {{ $('Deployment Webhook').item.json.body.repository.name }}\\n• Commit: {{ $('Deployment Webhook').item.json.body.head_commit.id.slice(0, 7) }}\\n• Stage: {{ $runIndex === 0 ? 'Build' : 'Deployment' }}\\n• Time: {{ $now.format('YYYY-MM-DD HH:mm:ss') }}\\n\\nPlease check the logs for more details.\"\n      }\n    }\n  ]\n}",
+        "options": {}
+      },
+      "id": "failure-notification",
+      "name": "Failure Notification",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1120, 400]
+    }
+  ],
+  "connections": {
+    "Deployment Webhook": {
+      "main": [
+        [
+          {
+            "node": "Check Branch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Branch": {
+      "main": [
+        [
+          {
+            "node": "Deployment Start Notification",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Build Application",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Application": {
+      "main": [
+        [
+          {
+            "node": "Check Build Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Build Status": {
+      "main": [
+        [
+          {
+            "node": "Rolling Update",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Failure Notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rolling Update": {
+      "main": [
+        [
+          {
+            "node": "Post-Deployment Health Check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post-Deployment Health Check": {
+      "main": [
+        [
+          {
+            "node": "Success Notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "id": "deployment-pipeline",
+  "tags": [
+    {
+      "createdAt": "2024-01-01T00:00:00.000Z",
+      "updatedAt": "2024-01-01T00:00:00.000Z",
+      "id": "deployment",
+      "name": "deployment"
+    }
+  ]
+}
